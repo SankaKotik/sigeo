@@ -24,6 +24,13 @@ proc isWatertight(grid: Grid3): bool =
     if count != 2: return false
   true
 
+proc isClosed(grid: Grid3): bool =
+  ## every mesh edge is shared by at least two triangles (the mesh has no
+  ## boundary; it may still contain non-manifold pinch points)
+  for _, count in meshEdgeCounts(grid):
+    if count < 2: return false
+  true
+
 proc eulerCharacteristic(grid: Grid3): int =
   ## V - E + F: 2 for a sphere-like surface, 0 for a torus-like surface
   var edges = 0
@@ -267,6 +274,93 @@ suite "polygonize":
       discard sdSphere(p3(0, 0, 0), 1).opTwist(1).polygonize(step = 0.5)
     expect ValueError:
       discard sdSphere(p3(0, 0, 0), 1).opRepetition(v3(3, 3, 3)).polygonize(step = 0.5)
+
+
+suite "polygonizeDC":
+  test "sphere is watertight, correctly oriented and has correct volume":
+    let grid = sdSphere(p3(0, 0, 0), 1).polygonizeDC(step = 0.1)
+    check grid.kind == Triangles
+    check grid.isWatertight
+    check grid.eulerCharacteristic == 2
+    let volume = grid.meshVolume
+    let expectedVolume: Float = 4/3*Pi
+    check volume > 0  # triangles are oriented outwards
+    check (volume - expectedVolume).abs < expectedVolume * 0.03
+    for pt in grid.points:
+      check pt.V3.length < Float(1.05)
+      check pt.V3.length > Float(0.95)
+
+  test "torus is closed with correct volume":
+    let grid = sdTorus(p3(0, 0, 0), 2, 0.5).polygonizeDC(resolution = 40)
+    check grid.isClosed  # no boundary edges; tight inner curvature may leave
+                         # a few non-manifold pinch points
+    let volume = grid.meshVolume
+    let expected: Float = 2 * Pi*Pi * 2 * 0.5*0.5  # 2*pi^2*R*r^2
+    check volume > 0
+    check (volume - expected).abs < expected * 0.05
+
+  test "box keeps sharp corners":
+    let grid = sdBox(p3(0, 0, 0), v3(1, 1, 1)).polygonizeDC(step = 0.1)
+    check grid.isWatertight
+    check grid.eulerCharacteristic == 2
+    let volume = grid.meshVolume
+    check (volume - 8).abs < 8 * 0.02
+    # dual contouring places vertices right on the faces and at the corners
+    for pt in grid.points:
+      check pt.V3.length < Float(1.7320508075688772 + 1e-6)
+
+  test "union of shapes is closed":
+    let shape = sdSphere(p3(0, 0, 0), 1)
+      .opUnion(sdBox(p3(1.5, 0, 0), v3(1, 0.5, 0.5)))
+      .opSubtraction(sdSphere(p3(1.5, 0, 0), 0.4))
+    let grid = shape.polygonizeDC(step = 0.08)
+    check grid.isClosed
+
+  test "transformed shape":
+    let shape = sdBox(p3(0, 0, 0), v3(1, 1, 1))
+      .opRotate(p3(0, 0, 0), v3(0, 0, 1).NormalVec3, Pi/4)
+      .opTranslate(v3(10, 0, 0))
+    let grid = shape.polygonizeDC(resolution = 30)
+    # the rotated creases do not align with the lattice: dual contouring
+    # leaves a few non-manifold pinch points along them, but the mesh stays
+    # closed with the correct volume
+    check grid.isClosed
+    check (grid.meshVolume - 8).abs < Float(8 * 0.05)
+
+  test "twisted shape with explicit bounds":
+    let shape = sdBox(p3(0, 0, 0), v3(1, 0.3, 0.3)).opTwist(1.5)
+    let grid = shape.polygonizeDC(
+      bounds3(p3(-1.3, -0.5, -1.3), p3(1.3, 0.5, 1.3)), step = 0.05)
+    # the twisted creases are the hardest case for dual contouring: the mesh
+    # may contain a few non-manifold pinches, but stays closed with the
+    # correct (volume-preserving) volume
+    check grid.isClosed
+    check (grid.meshVolume - 0.72).abs < 0.72 * 0.03
+
+  test "extruded 2d shape":
+    let shape = sdBox(p2(0, 0), v2(1, 2)).opExtrusion(0.5).opRound(0.2)
+    let grid = shape.polygonizeDC(step = 0.08)
+    check grid.isWatertight
+    # box 2x4x1 inflated by 0.2: inner box + face slabs + edge cylinders + corners
+    let expected: Float = 8 + 28*0.2 + 7*Pi*0.04 + 4/3*Pi*0.008
+    check (grid.meshVolume - expected).abs < expected * 0.05
+
+  test "plate with a hole, extruded":
+    let outer = sdPolygon([p2(-1, -1), p2(1, -1), p2(1, 1), p2(-1, 1)])
+    let plate = outer.opSubtraction(sdCircle(p2(0, 0), 0.5)).opExtrusion(0.5)
+    let grid = plate.polygonizeDC(step = 0.05)
+    check grid.isWatertight
+    let expected: Float = (4.0 - PI*0.25) * 1.0
+    check (grid.meshVolume - expected).abs < expected * 0.05
+    check grid.eulerCharacteristic == 0  # genus 1: the hole goes through
+
+  test "unbounded shapes raise":
+    expect ValueError:
+      discard sdPlane(p3(0, 0, 0), v3(0, 1, 0).NormalVec3).polygonizeDC(step = 0.5)
+    expect ValueError:
+      discard sdSphere(p3(0, 0, 0), 1).opTwist(1).polygonizeDC(step = 0.5)
+    expect ValueError:
+      discard sdSphere(p3(0, 0, 0), 1).opRepetition(v3(3, 3, 3)).polygonizeDC(step = 0.5)
 
 
 suite "sdf 2d primitives":

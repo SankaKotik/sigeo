@@ -74,6 +74,33 @@ let twisted = sdBox(p3(0, 1, 0), v3(0.85, 0.3, 0.3)).opTwist(2.2)
 let mesh = twisted.polygonize(bounds3(p3(-1.6, 0, -1.6), p3(1.6, 2, 1.6)), step = 0.025)
 ```
 
+### Manifold Dual Contouring
+
+`polygonizeDC` is an alternative polygonizer built on a sparse octree
+([Dual Contouring of Hermite Data](https://www.cs.rice.edu/~jwarren/papers/dualcontour.pdf),
+Ju/Zhou/Hu 2002; [Manifold Dual Contouring](https://people.engr.tamu.edu/schaefer/research/dualsimp_tvcg.pdf),
+Schaefer/Ju/Warren 2007). Compared to `polygonize` it:
+
+- adapts the octree to the shape: flat regions are covered by a few large cells
+  (at most `4 * step` wide), curved and sharp regions are refined down to `step`,
+  so the same `step` produces far fewer triangles;
+- preserves sharp features (box corners and edges) almost exactly by placing one
+  vertex per surface cell at the minimizer of a quadratic error function over
+  the crossing points and normals (`sharpFeatures`, on by default);
+- keeps every vertex inside its cell for a manifold-friendly result.
+
+```nim
+let mesh: Grid3 = shape.polygonizeDC(step = 0.05)
+```
+
+`errorFactor` (default `0.05`) controls the curvature-driven refinement: larger
+values produce coarser meshes, `0` disables curvature refinement.
+
+Limitation: where a surface crease does not align with the sampling lattice
+(a rotated box, twisted shapes) or two surface parts meet tangentially (the
+inner circle of a torus), a few non-manifold pinch points may appear along
+those lines. The mesh stays closed and keeps its volume there.
+
 2D SDFs (`Sdf2`) can be extruded and revolved into 3D: `sdCircle(...).opExtrusion(0.5)`,
 `sdCircle(...).opRevolution(1.0)`.
 
