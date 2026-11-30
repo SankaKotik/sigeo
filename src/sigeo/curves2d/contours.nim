@@ -30,17 +30,16 @@ proc targetVert(graph: CurveGraph, he: int): int =
 
 proc departureAngle(graph: CurveGraph, he: int): Float =
   ## angle of the direction in which the half-edge leaves its source vert
-  let edge = graph.edges[he shr 1]
-  let der =
-    if (he and 1) == 0: graph.curves[edge.curve].derAtParam(edge.startParam)
-    else: -graph.curves[edge.curve].derAtParam(edge.endParam)
-  if der.length > 1e-12: return der.signedAngleToPlusX
-
-  # degenerate derivative, fall back to sampling
-  let base = graph.verts[graph.sourceVert(he)].position
-  for eps in [1e-4, 1e-2, 0.1, 0.5]:
+  ##
+  ## the direction is taken to a point a little way along the edge, not from the derivative at the vert:
+  ## curves touching tangentially at the vert (a line tangent to a circle, two tangent circles)
+  ## have the same derivative there, and the order of their half-edges around the vert
+  ## is decided by which way they bend
+  let edge = he shr 1
+  let base = graph.pointOnEdge(edge, (if (he and 1) == 0: 0.FloatParam else: 1.FloatParam))
+  for eps in [1e-3, 1e-2, 0.1, 0.5]:
     let t = if (he and 1) == 0: eps else: 1 - eps
-    let d = graph.pointOnEdge(he shr 1, t.FloatParam) - base
+    let d = graph.pointOnEdge(edge, t.FloatParam) - base
     if d.length > 1e-12: return d.signedAngleToPlusX
   0
 
@@ -320,5 +319,69 @@ when isMainModule:
     for c in outer & inner:
       assert c.isClosed and c.isContinuous
       assert c.approxSignedArea > 0
+
+  print "\n\n--- curves touching tangentially ---"
+
+  block:
+    # a slot made of two circles and the lines tangent to both of them
+    var curves: seq[OwnedCurve2]
+    curves.add circleArc(point2(0, 0), 1).toOwnedCurve2
+    curves.add circleArc(point2(4, 0), 1).toOwnedCurve2
+    curves.add lineSection(point2(0, 1), point2(4, 1)).toOwnedCurve2
+    curves.add lineSection(point2(0, -1), point2(4, -1)).toOwnedCurve2
+
+    let graph = buildIntersectionGraph(curves, 1e-9)
+
+    let outer = graph.outerContours
+    print outer.len
+    assert outer.len == 1
+    assert outer[0].isClosed and outer[0].isContinuous
+    assert abs(outer[0].approxSignedArea - (8 + Pi)) < 1e-2
+
+    # the disc interiors and the rest of the slot
+    let inner = graph.innerContours
+    print inner.len
+    assert inner.len == 3
+    for c in inner:
+      assert c.isClosed and c.isContinuous
+
+  block:
+    # two circles touching at a single point
+    var curves: seq[OwnedCurve2]
+    curves.add circleArc(point2(0, 0), 1).toOwnedCurve2
+    curves.add circleArc(point2(2, 0), 1).toOwnedCurve2
+
+    let graph = buildIntersectionGraph(curves, 1e-9)
+
+    let outer = graph.outerContours
+    print outer.len
+    assert outer.len == 2
+    for c in outer:
+      assert c.isClosed and c.isContinuous
+      assert abs(c.approxSignedArea - Pi) < 0.05  # polyline approximation
+
+    assert graph.innerContours.len == 2  # the disc interiors
+
+  block:
+    # a circle inscribed in a square: it touches all four sides
+    var curves: seq[OwnedCurve2]
+    curves.add lineSection(point2(0, 0), point2(2, 0)).toOwnedCurve2
+    curves.add lineSection(point2(2, 0), point2(2, 2)).toOwnedCurve2
+    curves.add lineSection(point2(2, 2), point2(0, 2)).toOwnedCurve2
+    curves.add lineSection(point2(0, 2), point2(0, 0)).toOwnedCurve2
+    curves.add circleArc(point2(1, 1), 1).toOwnedCurve2
+
+    let graph = buildIntersectionGraph(curves, 1e-9)
+
+    let outer = graph.outerContours
+    print outer.len
+    assert outer.len == 1
+    assert outer[0].isClosed and outer[0].isContinuous
+    assert abs(outer[0].approxSignedArea - 4) < 1e-6
+
+    # the disc and the four corners between the disc and the square
+    let inner = graph.innerContours
+    print inner.len
+    assert inner.len == 5
 
   echo "ok"
