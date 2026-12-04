@@ -97,9 +97,10 @@ proc opRound*(sdf: Sdf2, radius: Float): Sdf2 {.aliases: [round].} =
 
 proc opOnion*(sdf: Sdf2, thickness: Float): Sdf2 {.aliases: [onion].} =
   ## hollows the shape leaving a shell of `thickness` thickness
+  ## (the shell grows outwards by `thickness` as well, so the bounds grow)
   sdf2(
     dist = proc(p: Point2): Float = sdf.dist(p).abs - thickness,
-    bounds = sdf.bounds2,
+    bounds = sdf.bounds2.expanded(thickness),
   )
 
 

@@ -546,7 +546,14 @@ proc sdPyramid*(center: Point3, height: Float): Sdf3 =
       let d2: Float =
         if min(q.y, -q.x*m2 - q.y*0.5) > 0: 0
         else: min(aa, bb)
-      ((d2 + q.z*q.z) / m2).sqrt * max(q.z, -pp.y).sign
+      # distance to the slanted face (with its edges and the apex), the base
+      # square (in the plane `y = 0`) can be closer
+      let
+        bx = max(pp.x, 0)
+        bz = max(pp.z, 0)
+        slanted = ((d2 + q.z*q.z) / m2).sqrt
+        base = sqrt(bx*bx + bz*bz + pp.y*pp.y)
+      min(slanted, base) * max(q.z, -pp.y).sign
     ,
     bounds = Bounds3(
       min: point3(center.x - 0.5, center.y, center.z - 0.5),

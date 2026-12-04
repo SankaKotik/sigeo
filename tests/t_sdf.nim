@@ -120,8 +120,10 @@ suite "sdf primitives":
   test "pyramid":
     let p = sdPyramid(p3(0, 0, 0), 1)
     check p.dist(p3(0, 0.5, 0)) == Float(-0.5 / 5.0.sqrt)  # distance to a slant face
-    check p.dist(p3(0, 0, 0.5)) == 0  # on the base edge? base half-size 0.5
+    check p.dist(p3(0, 0, 0.5)) == 0  # on the base edge, base half-size 0.5
     check p.dist(p3(0, 1, 0)) == 0
+    check p.dist(p3(0.3, 0.1, 0.3)) == -0.1  # inside, next to the base
+    check p.dist(p3(0.1, -0.3, 0.1)) == 0.3  # under the base
 
   test "triangle":
     let t = udTriangle(p3(0, 0, 0), p3(4, 0, 0), p3(0, 0, 4))
@@ -206,6 +208,8 @@ suite "sdf operators":
     check o.dist(p3(1, 0, 0)) == -0.5
     check o.dist(p3(0.5, 0, 0)) == 0
     check o.dist(p3(0, 0, 0)) == 0.5
+    check o.dist(p3(1.5, 0, 0)) ~== 0  # the shell also grows outwards
+    check o.bounds3.max.x == 1.5
 
   test "custom function":
     let s = Sdf3Func(proc(p: Point3): Float = p.x.abs - 1)
@@ -290,56 +294,74 @@ suite "polygonizeDC":
       check pt.V3.length < Float(1.05)
       check pt.V3.length > Float(0.95)
 
-  test "torus is closed with correct volume":
+  test "torus is watertight with correct volume":
     let grid = sdTorus(p3(0, 0, 0), 2, 0.5).polygonizeDC(resolution = 40)
-    check grid.isClosed  # no boundary edges; tight inner curvature may leave
-                         # a few non-manifold pinch points
+    check grid.isWatertight
+    check grid.eulerCharacteristic == 0  # genus 1
     let volume = grid.meshVolume
     let expected: Float = 2 * Pi*Pi * 2 * 0.5*0.5  # 2*pi^2*R*r^2
     check volume > 0
     check (volume - expected).abs < expected * 0.05
 
   test "box keeps sharp corners":
-    let grid = sdBox(p3(0, 0, 0), v3(1, 1, 1)).polygonizeDC(step = 0.1)
+    let shape = sdBox(p3(0, 0, 0), v3(1, 1, 1))
+    let grid = shape.polygonizeDC(step = 0.1)
     check grid.isWatertight
     check grid.eulerCharacteristic == 2
-    let volume = grid.meshVolume
-    check (volume - 8).abs < 8 * 0.02
-    # dual contouring places vertices right on the faces and at the corners
+    check (grid.meshVolume - 8).abs < 8 * 0.001
+    # dual contouring places the vertices right onto the faces and corners
     for pt in grid.points:
-      check pt.V3.length < Float(1.7320508075688772 + 1e-6)
+      check shape.dist(pt).abs < 1e-9
+    # flat faces need few vertices (`polygonize` uses about 25000 here)
+    check grid.points.len < 1000
 
-  test "union of shapes is closed":
+  test "union of shapes is watertight":
     let shape = sdSphere(p3(0, 0, 0), 1)
       .opUnion(sdBox(p3(1.5, 0, 0), v3(1, 0.5, 0.5)))
       .opSubtraction(sdSphere(p3(1.5, 0, 0), 0.4))
     let grid = shape.polygonizeDC(step = 0.08)
-    check grid.isClosed
+    check grid.isWatertight
+    check grid.eulerCharacteristic == 4  # the outer surface and the cavity
 
-  test "transformed shape":
+  test "rotated box keeps sharp edges":
     let shape = sdBox(p3(0, 0, 0), v3(1, 1, 1))
       .opRotate(p3(0, 0, 0), v3(0, 0, 1).NormalVec3, Pi/4)
       .opTranslate(v3(10, 0, 0))
     let grid = shape.polygonizeDC(resolution = 30)
-    # the rotated creases do not align with the lattice: dual contouring
-    # leaves a few non-manifold pinch points along them, but the mesh stays
-    # closed with the correct volume
-    check grid.isClosed
-    check (grid.meshVolume - 8).abs < Float(8 * 0.05)
+    # the creases do not align with the lattice, but are still resolved
+    check grid.isWatertight
+    check grid.eulerCharacteristic == 2
+    check (grid.meshVolume - 8).abs < Float(8 * 0.005)
+
+  test "box rotated in 3d is watertight":
+    let shape = sdBox(p3(0, 0, 0), v3(1, 0.6, 1.4))
+      .opRotate(p3(0, 0, 0), v3(0.3, 0.5, 0.8).normal, 0.7)
+    let grid = shape.polygonizeDC(step = 0.1)
+    check grid.isWatertight
+    check grid.eulerCharacteristic == 2
+    check (grid.meshVolume - 6.72).abs < Float(6.72 * 0.005)
+
+  test "rotated octahedron is watertight":
+    let shape = sdOctahedron(p3(0, 0, 0), 1.0)
+      .opRotate(p3(0, 0, 0), v3(0.3, 0.5, 0.8).normal, 0.7)
+    let grid = shape.polygonizeDC(step = 0.1)
+    check grid.isWatertight
+    check grid.eulerCharacteristic == 2
+    let expected: Float = 4/3
+    check (grid.meshVolume - expected).abs < expected * 0.02
 
   test "twisted shape with explicit bounds":
+    # `opTwist` breaks the distance field: only the sign and the zero set
+    # of the field are right, so the mesh can only be checked topologically
     let shape = sdBox(p3(0, 0, 0), v3(1, 0.3, 0.3)).opTwist(1.5)
     let grid = shape.polygonizeDC(
       bounds3(p3(-1.3, -0.5, -1.3), p3(1.3, 0.5, 1.3)), step = 0.05)
-    # the twisted creases are the hardest case for dual contouring: the mesh
-    # may contain a few non-manifold pinches, but stays closed with the
-    # correct (volume-preserving) volume
-    check grid.isClosed
-    check (grid.meshVolume - 0.72).abs < 0.72 * 0.03
+    check grid.isWatertight
+    check grid.eulerCharacteristic == 2
+    check (grid.meshVolume - 0.72).abs < 0.72 * 0.01  # the twist preserves volume
 
   test "extruded 2d shape":
-    let shape = sdBox(p2(0, 0), v2(1, 2)).opExtrusion(0.5).opRound(0.2)
-    let grid = shape.polygonizeDC(step = 0.08)
+    let grid = sdBox(p2(0, 0), v2(1, 2)).opExtrusion(0.5).opRound(0.2).polygonizeDC(step = 0.08)
     check grid.isWatertight
     # box 2x4x1 inflated by 0.2: inner box + face slabs + edge cylinders + corners
     let expected: Float = 8 + 28*0.2 + 7*Pi*0.04 + 4/3*Pi*0.008
@@ -353,6 +375,16 @@ suite "polygonizeDC":
     let expected: Float = (4.0 - PI*0.25) * 1.0
     check (grid.meshVolume - expected).abs < expected * 0.05
     check grid.eulerCharacteristic == 0  # genus 1: the hole goes through
+
+  test "onion shell is watertight":
+    let shell = sdBox(p3(0, 1, 0), v3(0.75, 0.75, 0.75)).opOnion(0.22)
+    let grid = shell.polygonizeDC(step = 0.03)
+    check grid.isWatertight
+    check grid.eulerCharacteristic == 4  # the outer surface and the cavity
+    # rounded box (edge radius 0.22) minus the inner box 1.06^3
+    let expected: Float = 1.5*1.5*1.5 + 6 * 1.5*1.5 * 0.22 +
+      12 * 1.5 * (Pi/4) * 0.22*0.22 + 4/3*Pi*0.22^3 - 1.06*1.06*1.06
+    check (grid.meshVolume - expected).abs < expected * 0.01
 
   test "unbounded shapes raise":
     expect ValueError:
@@ -528,6 +560,8 @@ suite "sdf 2d operators":
     let o = sdCircle(p2(0, 0), 1).opOnion(0.4)
     check o.dist(p2(0.6, 0)) == 0
     check o.dist(p2(0, 0)) == 0.6
+    check o.dist(p2(1.4, 0)) ~== 0  # the shell also grows outwards
+    check o.bounds2.max == p2(1.4, 1.4)
 
   test "translate rotate scale 2d":
     let c = sdCircle(p2(0, 0), 1).opTranslate(v2(4, 0))

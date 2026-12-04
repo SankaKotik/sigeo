@@ -86,8 +86,11 @@ Schaefer/Ju/Warren 2007). Compared to `polygonize` it:
   so the same `step` produces far fewer triangles;
 - preserves sharp features (box corners and edges) almost exactly by placing one
   vertex per surface cell at the minimizer of a quadratic error function over
-  the crossing points and normals (`sharpFeatures`, on by default);
-- keeps every vertex inside its cell for a manifold-friendly result.
+  the crossing points and normals (`sharpFeatures`, on by default), including
+  the ones that do not align with the lattice (rotated boxes, twisted shapes);
+- outputs closed manifold meshes: cells that cannot be described by a single
+  surface sheet are subdivided past `step` (down to `step / 8`), and every
+  vertex stays inside its cell.
 
 ```nim
 let mesh: Grid3 = shape.polygonizeDC(step = 0.05)
@@ -96,10 +99,11 @@ let mesh: Grid3 = shape.polygonizeDC(step = 0.05)
 `errorFactor` (default `0.05`) controls the curvature-driven refinement: larger
 values produce coarser meshes, `0` disables curvature refinement.
 
-Limitation: where a surface crease does not align with the sampling lattice
-(a rotated box, twisted shapes) or two surface parts meet tangentially (the
-inner circle of a torus), a few non-manifold pinch points may appear along
-those lines. The mesh stays closed and keeps its volume there.
+The surface is located by the sign changes of the field, so features thinner
+than `step / 8` (thin sheets, needle tips, the material wedge next to a shallow
+concave crease) cannot be seen; there the mesh may contain a few non-manifold
+pinch points, but it stays closed. Operators breaking the distance field
+(`opTwist`, `opCheapBend`, `opDisplace`) work as well, with explicit `bounds`.
 
 2D SDFs (`Sdf2`) can be extruded and revolved into 3D: `sdCircle(...).opExtrusion(0.5)`,
 `sdCircle(...).opRevolution(1.0)`.
