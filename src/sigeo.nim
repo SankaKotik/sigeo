@@ -1,3 +1,3 @@
-import ./sigeo/[core, macros, curves2d, surfaces]
-export core, macros, curves2d, surfaces
+import ./sigeo/[core, macros, curves2d, surfaces, solver]
+export core, macros, curves2d, surfaces, solver
 

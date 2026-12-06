@@ -100,8 +100,8 @@ proc `+`*(a, b: Expression): Expression =
   else: `a+b`[a, b]
 
 proc `-`*(a, b: Expression): Expression =
-  if a === 0: b
-  elif b === 0: -a
+  if a === 0: -b
+  elif b === 0: a
   elif a == LitE and b == LitE: lit(a.l - b.l)
   else: `a-b`[a, b]
 
@@ -165,32 +165,46 @@ proc `$`*(e: Expression): string =
     of `a>=b`: a & " >= " & b
 
 
-proc eval*(e: Expression): float32 =
+proc eval*(e: Expression, scale: var float32): float32 =
+  ## value of the expression, `scale` is set to the magnitude of the terms the value is computed from
+  ## i.e. rounding makes the value inaccurate up to about `scale * epsilon(float32)`
   case e.kind
   of UndefinedE:
-    return NaN
+    scale = NaN
+    result = NaN
 
   of LitE:
-    return e.l
+    scale = 0
+    result = e.l
   
   of TermE:
-    return e.t[]
+    scale = abs(e.t[])
+    result = e.t[]
   
   of UnaryE:
-    let x = e.u.x.eval()
-    return case e.u.op
+    let x = e.u.x.eval(scale)
+    result = case e.u.op
     of `+x`: x
     of `-x`: -x
-    of `x^2`: x.pow(2)
-    of `sqrt(x)`: x.sqrt()
-    of `abs(x)`: x.abs()
+    of `x^2`: x * x
+    of `sqrt(x)`: sqrt(x)
+    of `abs(x)`: abs(x)
     of `norm(x)`: x
     of `sign(x)`: (if x >= 0: 1 else: -1)
+    case e.u.op
+    of `x^2`: scale = 2 * abs(x) * scale + abs(result)
+    of `sqrt(x)`: scale = (if result > 0: scale / (2 * result) else: 0) + abs(result)
+    of `sign(x)`: scale = 0
+    else: discard
   
   of BinaryE:
-    let a = e.b.a.eval()
-    let b = e.b.b.eval()
-    return case e.b.op
+    var
+      scaleA: float32
+      scaleB: float32
+    let
+      a = e.b.a.eval(scaleA)
+      b = e.b.b.eval(scaleB)
+    result = case e.b.op
     of `a+b`: a + b
     of `a-b`: a - b
     of `a*b`: a * b
@@ -199,8 +213,18 @@ proc eval*(e: Expression): float32 =
     # of `max(a,b)`: max(a, b)
     # of `min(a,b)`: min(a, b)
     of `a=b`: a - b
-    of `a<b`, `a<=b`: abs(a - b) - (b - a)   # if b > a: -2*(b - a) else: 0
+    of `a<b`, `a<=b`: abs(a - b) - (b - a)   # if b > a: 2*(b - a) else: 0
     of `a>b`, `a>=b`: abs(a - b) - (a - b)   # if a > b: -2*(a - b) else: 0
+    case e.b.op
+    of `a*b`: scale = abs(a) * scaleB + abs(b) * scaleA + abs(result)
+    of `a/b`: scale = scaleA / abs(b) + abs(a) * scaleB / (b * b) + abs(result)
+    of `a<b`, `a<=b`, `a>b`, `a>=b`: scale = 2 * (scaleA + scaleB + abs(a - b)) + abs(result)
+    else: scale = scaleA + scaleB + abs(result)
+
+
+proc eval*(e: Expression): float32 {.inline.} =
+  var scale: float32
+  e.eval(scale)
 
 
 proc der*(e: Expression, p: ptr float32): Expression =
@@ -212,7 +236,7 @@ proc der*(e: Expression, p: ptr float32): Expression =
     return zero
   
   of TermE:
-    return one
+    return if e.t == p: one else: zero
   
   of UnaryE:
     let x = e.u.x
