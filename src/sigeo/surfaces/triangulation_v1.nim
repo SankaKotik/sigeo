@@ -1,9 +1,9 @@
 ## old unnamed triangulation algorithm
 ## has many bugs, but always produces quads
 ## well, "quads"
-import std/[sequtils, algorithm, math, tables, hashes]
+import std/[sequtils, algorithm, math, tables]
 import ../core/[vectors, points, bounds2]
-import ../curves2d/[icurve2, paths, contours]
+import ../curves2d/[icurve2, paths]
 import ./[isurface3, grids]
 
 

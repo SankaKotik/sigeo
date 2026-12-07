@@ -1,5 +1,4 @@
-## unnamed vibe-coded triangulation algorithm
-## this is currently overcomplicated and not polished by human, # todo
+## unnamed triangulation (tesselation) algorithm
 ##
 ## 1. discretizes the closed boundary contours into polylines
 ## 2. computes a Delaunay triangulation of a uv grid of candidate points and adds
@@ -8,7 +7,7 @@
 ##    by a Delaunay triangulation of their points, adding the triangles of it that
 ##    fall into the part of the surface not covered yet
 
-import std/[sequtils, math, tables, hashes]
+import std/[sequtils, math, tables, hashes, sets]
 import ../core/[vectors, points, bounds2]
 import ../curves2d/[icurve2, paths, contours]
 import ./[isurface3, grids]
@@ -17,8 +16,21 @@ type
   DelaunayTriangle* = tuple[a, b, c: int32]
     ## indexes into the point set passed to `delaunayTriangles`, counterclockwise
 
+  RegionTriangulation* = object
+    ## triangulation of the flat region enclosed by closed polylines
+    uv*: seq[Point2]
+      ## the points of the polylines go first, in their order, then the inner points
+    indices*: seq[int32]
+    openEdges*: seq[int32]
+      ## indexes in `uv` of the starts of the polyline segments that are not sides of any triangle.
+      ## such a segment has to be split in two, then the triangulation has to be repeated
 
-proc circumcircle(a, b, c: Point2): tuple[x, y, r2: Float] =
+
+proc skew(a, b, c: DVec2): float64 =
+  ## twice the signed area of the triangle abc
+  (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+
+proc circumcircle(a, b, c: DVec2): tuple[x, y, r2: float64] =
   ## circumcircle of triangle abc, `r2 = Inf` for degenerate (collinear) triangles
   let d = 2 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y))
   if d == 0:
@@ -30,53 +42,65 @@ proc circumcircle(a, b, c: Point2): tuple[x, y, r2: Float] =
   let y = (a2 * (c.x - b.x) + b2 * (a.x - c.x) + c2 * (b.x - a.x)) / d
   (x, y, (a.x - x) * (a.x - x) + (a.y - y) * (a.y - y))
 
-proc jittered(p: Point2, amount: Float, seed: int): Point2 =
+proc jittered(p: DVec2, amount: float64, seed: int): DVec2 =
   ## point shifted by a tiny deterministic pseudo-random offset.
   ## used to break exactly cocircular point configurations
   ## (e.g. points of a regular grid), which are not handled
   ## by Bowyer-Watson because of floating point rounding
   var h = hash(seed) !& hash(p.x) !& hash(p.y)
-  let a = (h mod 65536).Float / 65536 * 2 * Pi
+  let a = (h mod 65536).float64 / 65536 * 2 * Pi
   h = !$h
-  let b = (h mod 65536).Float / 65536 * 2 * Pi
-  p + amount * v2(cos(a), sin(b))
+  let b = (h mod 65536).float64 / 65536 * 2 * Pi
+  p + amount * dvec2(cos(a), sin(b))
 
 proc delaunayTriangles*(points: openArray[Point2]): seq[DelaunayTriangle] =
   ## Delaunay triangulation of a planar point set (incremental Bowyer-Watson algorithm).
   ## returns counterclockwise triangles as indexes into `points`,
-  ## zero-area triangles are not returned
+  ## zero-area triangles are not returned.
+  ## computed in double precision whatever `Float` is: the points often lie almost on one line,
+  ## and the circumcircles of such thin triangles cannot be found in single precision
   if points.len < 3: return
 
-  var box = bounds2(points[0])
-  for p in points: box.add p
-  let center = box.center
-  let d = max(max(box.size.x, box.size.y), 1e-9) * 20
+  var pts: seq[DVec2]
+  for p in points: pts.add dvec2(p.x.float64, p.y.float64)
+  var lo = pts[0]
+  var hi = pts[0]
+  for p in pts:
+    lo = dvec2(min(lo.x, p.x), min(lo.y, p.y))
+    hi = dvec2(max(hi.x, p.x), max(hi.y, p.y))
+  let
+    center = (lo + hi) / 2
+    size = max(max(hi.x - lo.x, hi.y - lo.y), 1e-9)
+    d = size * 20
 
   # a super-triangle big enough to contain all points (and all their circumcircles)
-  var pts: seq[Point2]
-  pts.add points
-  let jitter = max(max(box.size.x, box.size.y), 1e-9) * 1e-6
+  let jitter = size * 1e-6
   for i, p in pts.mpairs:
     p = jittered(p, jitter, i)
   let super = pts.len.int32
-  pts.add point2(center.x - 3 * d, center.y - d)
-  pts.add point2(center.x + 3 * d, center.y - d)
-  pts.add point2(center.x, center.y + 3 * d)
+  pts.add dvec2(center.x - 3 * d, center.y - d)
+  pts.add dvec2(center.x + 3 * d, center.y - d)
+  pts.add dvec2(center.x, center.y + 3 * d)
 
   type StoredTri = object
     tri: DelaunayTriangle
-    ccx, ccy, r2: Float
+    ccx, ccy, r2: float64
 
   var tris: seq[StoredTri]
 
   proc addTri(a, b, c: int32) =
-    let t: DelaunayTriangle = if skew(pts[b] - pts[a], pts[c] - pts[a]) < 0: (a, c, b) else: (a, b, c)
+    let t: DelaunayTriangle = if skew(pts[a], pts[b], pts[c]) < 0: (a, c, b) else: (a, b, c)
     let cc = circumcircle(pts[t.a], pts[t.b], pts[t.c])
     tris.add StoredTri(tri: t, ccx: cc.x, ccy: cc.y, r2: cc.r2)
 
   addTri super, super + 1, super + 2
 
   for pI in 0..<points.len:
+    # a triangulation of n points has less than 2n triangles, more of them means the points are so close
+    # to each other that the cavities are found wrong, and the triangulation would only grow from here
+    if tris.len > 4 * (pI + 3):
+      raise ValueError.newException("cannot triangulate the points, some of them are too close to each other")
+
     let p = pts[pI]
 
     # cavity: triangles whose circumcircle contains the new point
@@ -108,11 +132,11 @@ proc delaunayTriangles*(points: openArray[Point2]): seq[DelaunayTriangle] =
 
   for t in tris:
     if t.tri.a < super and t.tri.b < super and t.tri.c < super and
-        skew(pts[t.tri.b] - pts[t.tri.a], pts[t.tri.c] - pts[t.tri.a]) > 0:
+        skew(pts[t.tri.a], pts[t.tri.b], pts[t.tri.c]) > 0:
       result.add t.tri
 
 
-proc polylinesContain(polylines: openArray[seq[Point2]], p: Point2): bool =
+proc polylinesContain*(polylines: openArray[seq[Point2]], p: Point2): bool =
   ## even-odd point containment test for a set of closed polylines
   var crossings = 0
   for poly in polylines:
@@ -315,3 +339,60 @@ proc triangulate*(surface: Surface3, brep: openArray[Curve2], resolution = 16, t
     stepU, stepV,
     tolerance,
   )
+
+
+proc distanceToSegment(a, b, p: Point2): Float =
+  let d = b.V2 - a.V2
+  let len2 = d.dot(d)
+  (a.V2 + d * clamp((p.V2 - a.V2).dot(d) / len2, 0, 1) - p.V2).length
+
+
+proc triangulateRegion*(
+  polylines: openArray[seq[Point2]], minU, minV, maxU, maxV, stepU, stepV: Float,
+): RegionTriangulation =
+  ## Delaunay triangulation of the part of the uv rectangle enclosed by the closed `polylines`.
+  ## inner points are added on a grid with the steps `stepU` and `stepV`.
+  ## a polyline segment is always a side of a triangle, unless it is listed in `openEdges`
+  for poly in polylines: result.uv.add poly
+
+  let
+    uCount = ((maxU - minU) / stepU).ceil.int
+    vCount = ((maxV - minV) / stepV).ceil.int
+    clearance = min(stepU, stepV) * 1e-3
+  for uI in 0..<uCount:
+    for vI in 0..<vCount:
+      let p = point2(minU + stepU * uI.Float, minV + stepV * vI.Float)
+      if not polylinesContain(polylines, p): continue
+      # a point of the grid lying on the boundary would stop the splitting of the polyline segments
+      var clear = true
+      block search:
+        for poly in polylines:
+          for i in 0..<poly.len:
+            let
+              a = poly[i]
+              b = poly[(i + 1) mod poly.len]
+            if p.x < min(a.x, b.x) - clearance or p.x > max(a.x, b.x) + clearance or
+                p.y < min(a.y, b.y) - clearance or p.y > max(a.y, b.y) + clearance: continue
+            if distanceToSegment(a, b, p) < clearance:
+              clear = false
+              break search
+      if clear: result.uv.add p
+
+  var sides: HashSet[(int32, int32)]
+  for t in delaunayTriangles(result.uv):
+    # the points are jittered to build the triangulation, so three collinear ones, as on a straight side
+    # of a polyline, can come as a triangle of a zero area
+    if skew(result.uv[t.b].V2 - result.uv[t.a].V2, result.uv[t.c].V2 - result.uv[t.a].V2) <= 0: continue
+    let cen = ((result.uv[t.a].V2 + result.uv[t.b].V2 + result.uv[t.c].V2) / 3).toPoint
+    if not polylinesContain(polylines, cen): continue
+    result.indices.add [t.a, t.b, t.c]
+    for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)]: sides.incl (min(e[0], e[1]), max(e[0], e[1]))
+
+  var k = 0'i32
+  for poly in polylines:
+    for i in 0..<poly.len:
+      let a = int32(k + i)
+      let b = int32(k + (i + 1) mod poly.len)
+      if (min(a, b), max(a, b)) notin sides: result.openEdges.add a
+    inc k, poly.len.int32
+
