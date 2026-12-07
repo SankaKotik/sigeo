@@ -15,17 +15,17 @@ import ./drawutils
 
 type
   Problem = object
-    values: seq[float32]
+    values: seq[Float]
       ## unknowns, changed in place by the solver
-    home: seq[float32]
+    home: seq[Float]
       ## default starting guesses
-    start: seq[float32]
+    start: seq[Float]
       ## guesses of the last solve, drawn faint
-    spread: float32
+    spread: Float
     equations: seq[Expression]
-    unknowns: seq[ptr float32]
+    unknowns: seq[ptr Float]
     color: Color
-    draw: proc(ctx: DrawContext, v: seq[float32], color: Color, thickness: float32)
+    draw: proc(ctx: DrawContext, v: seq[Float], color: Color, thickness: Float)
     solved: bool
 
 
@@ -33,20 +33,20 @@ const
   cellW = 640
   cellH = 400
 
-  pulleyA = vec2(170, 230)
-  pulleyAR = 75'f32
-  pulleyB = vec2(470, 230)
-  pulleyBR = 45'f32
+  pulleyA = v2(170, 230)
+  pulleyAR = 75'f64
+  pulleyB = v2(470, 230)
+  pulleyBR = 45'f64
 
-  knotPoints = [vec2(780, 270), vec2(900, 120), vec2(1050, 240)]
+  knotPoints = [v2(780, 270), v2(900, 120), v2(1050, 240)]
 
-  filletR = 110'f32
-  filletLineA = (vec2(60, 740), vec2(1, 0))
-  filletLineB = (vec2(400, 450), vec2(0, 1))
+  filletR = 110'f64
+  filletLineA = (v2(60, 740), v2(1, 0))
+  filletLineB = (v2(400, 450), v2(0, 1))
 
-  triangleA = vec2(790, 780)
-  triangleB = vec2(1090, 780)
-  triangleSide = 380'f32
+  triangleA = p2(790, 780)
+  triangleB = p2(1090, 780)
+  triangleSide = 380'f64
 
   guessColor = color(0.45, 0.45, 0.45)
   failColor = color(1.0, 0.25, 0.25)
@@ -63,26 +63,26 @@ let app = newVisualTest(
 
 type VecE = array[2, Expression]
 
-proc lit(x, y: float32): VecE = [lit(x), lit(y)]
-proc term(x, y: ptr float32): VecE = [term(x), term(y)]
+proc lit(x, y: Float): VecE = [lit(x), lit(y)]
+proc term(x, y: ptr Float): VecE = [term(x), term(y)]
 proc `-`(a, b: VecE): VecE = [a[0] - b[0], a[1] - b[1]]
 proc dot(a, b: VecE): Expression = a[0] * b[0] + a[1] * b[1]
 proc cross(a, b: VecE): Expression = a[0] * b[1] - a[1] * b[0]
 proc len2(a: VecE): Expression = a[0].sqr + a[1].sqr
-proc lit(v: Vec2): VecE = lit(v.x, v.y)
-proc point(v: Vec2): Point2 = point2(v.x, v.y)
+proc lit(v: V2): VecE = lit(v.x, v.y)
+proc lit(v: P2): VecE = lit(v.x, v.y)
 
 
 # drawing
 
-proc drawCircle(ctx: DrawContext, c: Vec2, r: float32, color: Color, thickness = 1.5) =
+proc drawCircle(ctx: DrawContext, c: V2, r: Float, color: Color, thickness = 1.5) =
   var pts: seq[Point2]
   for i in 0..96:
-    let t = i.float32 * (2 * Pi / 96).float32
+    let t = Float(i) * (2 * Pi / Float(96))
     pts.add point2(c.x + r * cos(t), c.y + r * sin(t))
   ctx.drawPolyline(pts, color, thickness)
 
-proc drawArc(ctx: DrawContext, c, a, b: Vec2, color: Color, thickness = 1.5) =
+proc drawArc(ctx: DrawContext, c, a, b: V2, color: Color, thickness = 1.5) =
   ## shortest arc from `a` to `b` around `c`
   let
     a0 = arctan2(a.y - c.y, a.x - c.x)
@@ -92,7 +92,7 @@ proc drawArc(ctx: DrawContext, c, a, b: Vec2, color: Color, thickness = 1.5) =
   while d < -Pi: d += 2 * Pi
   var pts: seq[Point2]
   for i in 0..48:
-    let t = a0 + d * (i.float32 / 48)
+    let t = a0 + d * (Float(i) / 48)
     pts.add point2(c.x + r * cos(t), c.y + r * sin(t))
   ctx.drawPolyline(pts, color, thickness)
 
@@ -102,22 +102,22 @@ proc drawArc(ctx: DrawContext, c, a, b: Vec2, color: Color, thickness = 1.5) =
 var problems: seq[Problem]
 
 proc addProblem(
-  home: seq[float32],
-  spread: float32,
+  home: seq[Float],
+  spread: Float,
   color: Color,
-  equations: proc(unknowns: seq[ptr float32]): seq[Expression],
-  draw: proc(ctx: DrawContext, v: seq[float32], color: Color, thickness: float32),
+  equations: proc(unknowns: seq[ptr Float]): seq[Expression],
+  draw: proc(ctx: DrawContext, v: seq[Float], color: Color, thickness: Float),
 ) =
   var p = Problem(values: home, home: home, start: home, spread: spread, color: color, draw: draw)
   for t in p.values.mitems: p.unknowns.add t.addr
   p.equations = equations(p.unknowns)
   problems.add p
 
-proc tangentLine(p, q, c: VecE, rPulley: float32): seq[Expression] =
+proc tangentLine(p, q, c: VecE, rPulley: Float): seq[Expression] =
   ## `p` lies on the pulley with center `c` and radius `rPulley`, the line `pq` is tangent to the pulley
   @[len2(p - c) - lit(rPulley * rPulley), dot(p - c, q - p)]
 
-proc beltEquations(u: seq[ptr float32]): seq[Expression] =
+proc beltEquations(u: seq[ptr Float]): seq[Expression] =
   for i in [0, 4]:
     let
       p = term(u[i], u[i + 1])
@@ -125,7 +125,7 @@ proc beltEquations(u: seq[ptr float32]): seq[Expression] =
     result.add tangentLine(p, q, lit(pulleyA), pulleyAR)
     result.add tangentLine(q, p, lit(pulleyB), pulleyBR)
 
-proc beltDraw(ctx: DrawContext, v: seq[float32], color: Color, thickness: float32) =
+proc beltDraw(ctx: DrawContext, v: seq[Float], color: Color, thickness: Float) =
   for i in [0, 4]:
     let
       p = point2(v[i], v[i + 1])
@@ -134,17 +134,17 @@ proc beltDraw(ctx: DrawContext, v: seq[float32], color: Color, thickness: float3
     ctx.drawDot(p, color, thickness + 2)
     ctx.drawDot(q, color, thickness + 2)
 
-proc knotEquations(u: seq[ptr float32]): seq[Expression] =
+proc knotEquations(u: seq[ptr Float]): seq[Expression] =
   let
     c = term(u[0], u[1])
     r = term(u[2])
   for p in knotPoints: result.add len2(c - lit(p)) - r.sqr
 
-proc knotDraw(ctx: DrawContext, v: seq[float32], color: Color, thickness: float32) =
-  ctx.drawCircle(vec2(v[0], v[1]), v[2], color, thickness)
+proc knotDraw(ctx: DrawContext, v: seq[Float], color: Color, thickness: Float) =
+  ctx.drawCircle(v2(v[0], v[1]), v[2], color, thickness)
   ctx.drawDot(point2(v[0], v[1]), color, thickness + 2)
 
-proc filletEquations(u: seq[ptr float32]): seq[Expression] =
+proc filletEquations(u: seq[ptr Float]): seq[Expression] =
   let
     c = term(u[0], u[1])
     t1 = term(u[2], u[3])
@@ -160,16 +160,16 @@ proc filletEquations(u: seq[ptr float32]): seq[Expression] =
     len2(c - t2) - lit(filletR * filletR),
   ]
 
-proc filletDraw(ctx: DrawContext, v: seq[float32], color: Color, thickness: float32) =
+proc filletDraw(ctx: DrawContext, v: seq[Float], color: Color, thickness: Float) =
   let
-    t1 = vec2(v[2], v[3])
-    t2 = vec2(v[4], v[5])
-  ctx.drawSegment(point(filletLineA[0]), point(t1), color, thickness)
-  ctx.drawSegment(point(filletLineB[0]), point(t2), color, thickness)
-  ctx.drawArc(vec2(v[0], v[1]), t1, t2, color, thickness)
-  ctx.drawDot(point(vec2(v[0], v[1])), color, thickness + 1)
+    t1 = v2(v[2], v[3])
+    t2 = v2(v[4], v[5])
+  ctx.drawSegment(filletLineA[0].P2, t1.P2, color, thickness)
+  ctx.drawSegment(filletLineB[0].P2, t2.P2, color, thickness)
+  ctx.drawArc(v2(v[0], v[1]), t1, t2, color, thickness)
+  ctx.drawDot(p2(v[0], v[1]), color, thickness + 1)
 
-proc triangleEquations(u: seq[ptr float32]): seq[Expression] =
+proc triangleEquations(u: seq[ptr Float]): seq[Expression] =
   let
     a = lit(triangleA)
     b = lit(triangleB)
@@ -184,11 +184,11 @@ proc triangleEquations(u: seq[ptr float32]): seq[Expression] =
     cross(c - b, p - b).sqr - r.sqr * len2(p - b),
   ]
 
-proc triangleDraw(ctx: DrawContext, v: seq[float32], color: Color, thickness: float32) =
+proc triangleDraw(ctx: DrawContext, v: seq[Float], color: Color, thickness: Float) =
   let p = point2(v[0], v[1])
-  ctx.drawSegment(point(triangleA), p, color, thickness)
-  ctx.drawSegment(point(triangleB), p, color, thickness)
-  ctx.drawCircle(vec2(v[2], v[3]), v[4], color, thickness)
+  ctx.drawSegment(triangleA, p, color, thickness)
+  ctx.drawSegment(triangleB, p, color, thickness)
+  ctx.drawCircle(v2(v[2], v[3]), v[4], color, thickness)
   ctx.drawDot(p, color, thickness + 2)
 
 addProblem(
@@ -198,9 +198,9 @@ addProblem(
   beltEquations,
   beltDraw,
 )
-addProblem(@[930'f32, 200, 30], 80, color(0.35, 0.75, 1.0), knotEquations, knotDraw)
-addProblem(@[320'f32, 660, 200, 735, 395, 520], 70, color(0.5, 0.9, 0.55), filletEquations, filletDraw)
-addProblem(@[900'f32, 500, 940, 650, 40], 70, color(0.95, 0.5, 0.8), triangleEquations, triangleDraw)
+addProblem(@[930'f64, 200, 30], 80, color(0.35, 0.75, 1.0), knotEquations, knotDraw)
+addProblem(@[320'f64, 660, 200, 735, 395, 520], 70, color(0.5, 0.9, 0.55), filletEquations, filletDraw)
+addProblem(@[900'f64, 500, 940, 650, 40], 70, color(0.95, 0.5, 0.8), triangleEquations, triangleDraw)
 
 
 proc solve() =
@@ -219,10 +219,10 @@ proc draw(ctx: DrawContext) =
 
   ctx.drawCircle(pulleyA, pulleyAR, fixedColor, 2)
   ctx.drawCircle(pulleyB, pulleyBR, fixedColor, 2)
-  for p in knotPoints: ctx.drawDot(point(p), fixedColor, 5)
-  ctx.drawSegment(point(filletLineA[0]), point(filletLineB[0]), color(0.32, 0.32, 0.32), 1)
-  ctx.drawSegment(point(filletLineB[0]), point2(400, 780), color(0.32, 0.32, 0.32), 1)
-  ctx.drawSegment(point(triangleA), point(triangleB), fixedColor, 2)
+  for p in knotPoints: ctx.drawDot(p.P2, fixedColor, 5)
+  ctx.drawSegment(filletLineA[0].P2, filletLineB[0].P2, color(0.32, 0.32, 0.32), 1)
+  ctx.drawSegment(filletLineB[0].P2, point2(400, 780), color(0.32, 0.32, 0.32), 1)
+  ctx.drawSegment(triangleA, triangleB, fixedColor, 2)
 
   for p in problems:
     p.draw(ctx, p.start, guessColor, 1)

@@ -1,5 +1,6 @@
 import std/[math, fenv]
 import ./expressions
+import ../core/vectors
 
 export expressions
 
@@ -7,21 +8,21 @@ type
   EquationSystem* = ref object
     equations*: seq[Expression]
       ## each expression is either `f(x)`, meaning `f(x) = 0`, or a relation `a = b`
-    unknowns*: seq[ptr float32]
+    unknowns*: seq[ptr Float]
 
 
-proc evalResiduals(s: EquationSystem, residual, scale: var seq[float32]) =
+proc evalResiduals(s: EquationSystem, residual, scale: var seq[Float]) =
   for i, e in s.equations:
     residual[i] = e.eval(scale[i])
 
 
-proc error(residual: seq[float32], weights: seq[float64]): float64 =
+proc error(residual: seq[Float], weights: seq[float64]): float64 =
   for i, r in residual:
     let v = float64(r) * weights[i]
     result += v * v
 
 
-proc excess(residual: seq[float32], weights, limits: seq[float64]): float64 =
+proc excess(residual: seq[Float], weights, limits: seq[float64]): float64 =
   ## sum of squared fractions of the allowed errors of the equations
   for i, r in residual:
     if limits[i] > 0:
@@ -29,7 +30,7 @@ proc excess(residual: seq[float32], weights, limits: seq[float64]): float64 =
       result += e * e
 
 
-proc withinLimits(residual: seq[float32], weights, limits: seq[float64]): bool =
+proc withinLimits(residual: seq[Float], weights, limits: seq[float64]): bool =
   result = true
   for i, r in residual:
     if not (abs(float64(r) * weights[i]) <= limits[i]):
@@ -74,12 +75,12 @@ proc solve*(s: EquationSystem, tol = 1e-5, maxIter = 100): bool =
     m = s.equations.len
 
   var
-    start = newSeq[float32](n)
-    x = newSeq[float32](n)
+    start = newSeq[Float](n)
+    x = newSeq[Float](n)
     ders = newSeq[seq[Expression]](m)
       ## derivatives of equations over unknowns
-    residual = newSeq[float32](m)
-    scale = newSeq[float32](m)
+    residual = newSeq[Float](m)
+    scale = newSeq[Float](m)
     noise = newSeq[float64](m)
       ## level of rounding errors of each weighted residual, caused by rounding of the operations and of the unknowns
     limits = newSeq[float64](m)
@@ -88,7 +89,7 @@ proc solve*(s: EquationSystem, tol = 1e-5, maxIter = 100): bool =
       ## either `fixedWeights` or inverse norms of the rows of the jacobi matrix
     fixedWeights = newSeq[float64](m)
       ## inverse scales of the equations at the starting point
-    stalls: array[2, seq[float32]]
+    stalls: array[2, seq[Float]]
       ## points where the search got stuck with each weighting of the equations, empty until then
     weighted = newSeq[float64](m)
     change = newSeq[float64](m)
@@ -98,6 +99,12 @@ proc solve*(s: EquationSystem, tol = 1e-5, maxIter = 100): bool =
     mat = newSeq[float64](n * n)
     g = newSeq[float64](n)
     step = newSeq[float64](n)
+
+  for j, u in s.unknowns:
+    start[j] = u[]
+    x[j] = u[]
+
+  var
     mu = 0.001
       ## damping of Levenberg-Marquardt trials, in units of the scaled normal matrix
     bySensitivity = true
@@ -107,13 +114,13 @@ proc solve*(s: EquationSystem, tol = 1e-5, maxIter = 100): bool =
     iter = 0
     solved = false
 
-  for j, u in s.unknowns:
-    start[j] = u[]
-    x[j] = u[]
-
   for i, e in s.equations:
     for u in s.unknowns:
       ders[i].add e.der(u)
+
+    if e == `a=b`:
+      # a relation is satisfied when its sides are within the rounding of each other, not when their difference is zero
+      fixedWeights[i] = 1
 
   while true:
     s.evalResiduals(residual, scale)
@@ -130,7 +137,7 @@ proc solve*(s: EquationSystem, tol = 1e-5, maxIter = 100): bool =
         sensitivity += v * v
 
       if fixedWeights[i] == 0:
-        let equationScale = float64(scale[i]) + epsilon(float32) * inputNoise
+        let equationScale = float64(scale[i]) + epsilon(Float) * inputNoise
         if equationScale > 0:
           fixedWeights[i] = 1 / equationScale
 
@@ -141,9 +148,14 @@ proc solve*(s: EquationSystem, tol = 1e-5, maxIter = 100): bool =
         weights[i] = fixedWeights[i]
       weighted[i] = float64(residual[i]) * weights[i]
       err += weighted[i] * weighted[i]
-      noise[i] = epsilon(float32) * (float64(scale[i]) + inputNoise) * weights[i]
+      noise[i] = epsilon(Float) * (float64(scale[i]) + inputNoise) * weights[i]
 
     if err != err or err == Inf:
+      break
+
+    if err == 0:
+      # the residuals are exactly zero, so the unknowns are exactly a solution and the rounding of the equations doesn't allow to improve it
+      solved = true
       break
 
     # errors of equations are compared with each other through their sum, so an error below the rounding of the sum can't be improved
@@ -219,6 +231,7 @@ proc solve*(s: EquationSystem, tol = 1e-5, maxIter = 100): bool =
 
         if not moved:
           break trials
+          # the Newton step is below the rounding of the unknowns, the unknowns can't be moved closer to the solution
 
         s.evalResiduals(residual, scale)
         let
@@ -267,6 +280,6 @@ proc solve*(s: EquationSystem, tol = 1e-5, maxIter = 100): bool =
   result = solved
 
 
-proc solve*(e: Expression, x: ptr float32, tol = 1e-5, maxIter = 100): bool =
+proc solve*(e: Expression, x: ptr Float, tol = 1e-5, maxIter = 100): bool =
   ## Solves `e(x) = 0` for a single unknown, starting from its current value
   EquationSystem(equations: @[e], unknowns: @[x]).solve(tol, maxIter)

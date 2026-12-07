@@ -1,5 +1,7 @@
 import std/[math]
 
+import ../core/vectors
+
 type
   ExpressionKind* = enum
     UndefinedE  # NaN
@@ -37,17 +39,17 @@ type
     case kind*: ExpressionKind
     of UndefinedE: discard
     of LitE:
-      l*: float32
+      l*: Float
     of TermE:
-      t*: ptr float32
+      t*: ptr Float
     of UnaryE:
       u*: tuple[x: Expression, op: UnaryOp]
     of BinaryE:
       b*: tuple[a, b: Expression, op: BinaryOp]
 
 
-proc lit*(l: float32): Expression {.inline.} = Expression(kind: LitE, l: l)
-proc term*(t: ptr float32): Expression {.inline.} = Expression(kind: TermE, t: t)
+proc lit*(l: Float): Expression {.inline.} = Expression(kind: LitE, l: l)
+proc term*(t: ptr Float): Expression {.inline.} = Expression(kind: TermE, t: t)
 proc `[]`*(op: UnaryOp, a: Expression): Expression {.inline.} = Expression(kind: UnaryE, u: (a, op))
 proc `[]`*(op: BinaryOp, a, b: Expression): Expression {.inline.} = Expression(kind: BinaryE, b: (a, b, op))
 
@@ -60,7 +62,7 @@ let two* = lit 2
 proc `==`*(x: Expression, k: ExpressionKind): bool {.inline.} = x.kind == k
 proc `==`*(a: Expression, k: UnaryOp): bool {.inline.} = a.kind == UnaryE and a.u.op == k
 proc `==`*(a: Expression, k: BinaryOp): bool {.inline.} = a.kind == BinaryE and a.b.op == k
-proc `===`*(x: Expression, l: float32): bool {.inline.} = x.kind == LitE and x.l == l
+proc `===`*(x: Expression, l: Float): bool {.inline.} = x.kind == LitE and x.l == l
 
 
 proc `-`*(x: Expression): Expression =
@@ -165,9 +167,9 @@ proc `$`*(e: Expression): string =
     of `a>=b`: a & " >= " & b
 
 
-proc eval*(e: Expression, scale: var float32): float32 =
+proc eval*(e: Expression, scale: var Float): Float =
   ## value of the expression, `scale` is set to the magnitude of the terms the value is computed from
-  ## i.e. rounding makes the value inaccurate up to about `scale * epsilon(float32)`
+  ## i.e. rounding makes the value inaccurate up to about `scale * epsilon(Float)`
   case e.kind
   of UndefinedE:
     scale = NaN
@@ -199,8 +201,8 @@ proc eval*(e: Expression, scale: var float32): float32 =
   
   of BinaryE:
     var
-      scaleA: float32
-      scaleB: float32
+      scaleA: Float
+      scaleB: Float
     let
       a = e.b.a.eval(scaleA)
       b = e.b.b.eval(scaleB)
@@ -222,12 +224,12 @@ proc eval*(e: Expression, scale: var float32): float32 =
     else: scale = scaleA + scaleB + abs(result)
 
 
-proc eval*(e: Expression): float32 {.inline.} =
-  var scale: float32
+proc eval*(e: Expression): Float {.inline.} =
+  var scale: Float
   e.eval(scale)
 
 
-proc der*(e: Expression, p: ptr float32): Expression =
+proc der*(e: Expression, p: ptr Float): Expression =
   case e.kind
   of UndefinedE:
     return undefined
@@ -284,7 +286,7 @@ proc clone*(e: Expression): Expression =
   of BinaryE: e.b.op[clone(e.b.a), clone(e.b.b)]
 
 
-proc substitude*(e: Expression, param: ptr float32, val: Expression) =
+proc substitude*(e: Expression, param: ptr Float, val: Expression) =
   case e.kind
   of UndefinedE: discard
   of LitE: discard
@@ -298,7 +300,7 @@ proc substitude*(e: Expression, param: ptr float32, val: Expression) =
     e.b.b.substitude(param, val)
 
 
-proc reduceParams*(e: Expression, knowns: openArray[ptr float32]) =
+proc reduceParams*(e: Expression, knowns: openArray[ptr Float]) =
   case e.kind
   of UndefinedE: discard
   of LitE: discard
@@ -318,7 +320,7 @@ proc reduceParams*(e: Expression, knowns: openArray[ptr float32]) =
 
 
 when isMainModule:
-  var x = 5'f32
+  var x = 5.Float
   
   let e = term(x.addr).sqr + lit(2)
   echo "e = ", e.eval
