@@ -41,4 +41,11 @@ proc computeVertexNormals*(vertices: openArray[Point3], indices: openArray[int])
     v = v.normalize
 
 
-
+proc volume*(grid: Grid3): Float =
+  ## volume enclosed by a closed mesh of triangles with the normals pointing outwards
+  for i in countup(0, grid.indices.high - 2, 3):
+    let
+      a = grid.points[grid.indices[i]].V3
+      b = grid.points[grid.indices[i + 1]].V3
+      c = grid.points[grid.indices[i + 2]].V3
+    result += a.dot(b.cross(c)) / 6

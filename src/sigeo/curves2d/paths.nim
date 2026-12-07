@@ -51,7 +51,7 @@ proc pointAtCurve*(this: Path2, curve: int|BackwardsIndex, param: FloatParam): P
 
 proc pointAt*(this: Path2; param: FloatParam): Point2 {.aliases: [pointAtParam].} =
   assert this.curves.len != 0, "empty contour"
-  if classify(param) != fcNormal: return this.pointAtCurve(0, 0)
+  if classify(param.Float) != fcNormal: return this.pointAtCurve(0, 0)
   if param <= 0: return this.pointAtCurve(0, 0)
   if param >= 1: return this.pointAtCurve(^1, 1)
   let t = param.Float * this.curves.len.Float
@@ -78,7 +78,7 @@ proc derAt*(this: Path2; param: FloatParam): V2 {.aliases: [derAtParam].} =
   ## derivative of `pointAt` with respect to the contour param
   assert this.curves.len != 0, "empty contour"
   let n = this.curves.len.Float
-  if classify(param) != fcNormal: return this.derAtCurve(0, 0) * n
+  if classify(param.Float) != fcNormal: return this.derAtCurve(0, 0) * n
   if param <= 0: return this.derAtCurve(0, 0) * n
   if param >= 1: return this.derAtCurve(^1, 1) * n
   let t = param.Float * n

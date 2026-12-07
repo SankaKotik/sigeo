@@ -618,10 +618,7 @@ macro implementInterfaceFor*(name: typed, implementors: varargs[typed], fwd: sta
             nnkStaticExpr.newTree(
               nnkCall.newTree(
                 bindSym("hash"),
-                nnkPrefix.newTree(
-                  ident("$"),
-                  ident(implStr)
-                )
+                newLit(implStr)  # the same string the vtable typenameHash is made of, `$Impl` is different for aliases
               )
             )
           )

@@ -1,3 +1,4 @@
+import std/[fenv]
 import ./[vectors, points]
 
 
@@ -49,6 +50,11 @@ proc add*(a: var Bounds3, b: Bounds3) =
   a.max.y = max(a.max.y, b.max.y)
   a.max.z = max(a.max.z, b.max.z)
 
+
+proc contains*(b: Bounds3, p: Point3, tolerance: Float = epsilon(Float)): bool =
+  p.x >= b.min.x - tolerance and p.x <= b.max.x + tolerance and
+  p.y >= b.min.y - tolerance and p.y <= b.max.y + tolerance and
+  p.z >= b.min.z - tolerance and p.z <= b.max.z + tolerance
 
 proc `+`*(a: Bounds3, b: Point3|Bounds3): Bounds3 =
   result = a
