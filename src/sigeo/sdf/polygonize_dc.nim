@@ -1018,7 +1018,8 @@ proc meshIndex(b: var DcBuilder, mesh: var Grid3; leaf, sheet: int32): int32 =
 
 
 proc emitPolygon(b: var DcBuilder, mesh: var Grid3;
-                 slots, sheets: array[4, int32]; forward: bool) =
+                 slots, sheets: array[4, int32]; forward: bool;
+                 outN: V3) =
   var ids: array[4, int32]
   var count = 0
   for q in 0..3:
@@ -1032,11 +1033,23 @@ proc emitPolygon(b: var DcBuilder, mesh: var Grid3;
     inc count
   if count < 3:
     return
+  # the winding above is the ideal one, but distorted dual vertices can still
+  # fold a triangle back on itself: check every triangle against the outward
+  # surface normal of the edge and swap its winding when it faces inward.
+  # swapping indices keeps the polygon watertight.
   for k in 1..<(count - 1):
-    if forward:
-      mesh.indices.add [ids[0], ids[k], ids[k + 1]]
-    else:
-      mesh.indices.add [ids[0], ids[k + 1], ids[k]]
+    var i1 = ids[k]
+    var i2 = ids[k + 1]
+    if not forward:
+      swap(i1, i2)
+    if outN.dot2 > 0:
+      let
+        a = mesh.points[ids[0]].V3
+        p = mesh.points[i1].V3
+        c = mesh.points[i2].V3
+      if (p - a).cross(c - a).dot(outN) < 0:
+        swap(i1, i2)
+    mesh.indices.add [ids[0], i1, i2]
 
 
 proc setupBuilder(b: var DcBuilder, sdf: Sdf3, bounds: Bounds3, step: Float;
@@ -1181,9 +1194,12 @@ proc emitMesh(b: var DcBuilder): Grid3 =
         sheets[q] = b.sheetOf(m, axis, edge)
       if not minimal:
         continue
-      # the outside lies towards the second corner: the polygon normal
+      # the outward surface normal cached at this crossing orients the triangles
+      let ci = b.crossings.get(edgeKey(axis, lvl, edge[0], edge[1], edge[2]))
+      let outN = if ci >= 0: b.crossings.vals[ci][1] else: v3(0, 0, 0)
+      # the outside lies towards the second endpoint: the polygon normal
       # follows the positive edge axis
-      b.emitPolygon(result, slots, sheets, n.d[cb] > n.d[ca])
+      b.emitPolygon(result, slots, sheets, n.d[cb] > n.d[ca], outN)
 
 
 proc polygonizeDC*(sdf: Sdf3, bounds: Bounds3, step: Float,
