@@ -90,8 +90,9 @@ proc sdCappedTorus*(center: Point3, angleSinCos: V2, ringRadius, tubeRadius: Flo
 
 
 proc sdLink*(center: Point3, length, ringRadius, tubeRadius: Float): Sdf3 =
-  ## exact link (torus stretched along Y), axis is Y
-  let extents = v3(ringRadius + tubeRadius, length + tubeRadius, ringRadius + tubeRadius)
+  ## exact link (torus stretched along Y), axis is Y;
+  ## the arcs of the ring rise by `ringRadius` above the ends of the straight parts
+  let extents = v3(ringRadius + tubeRadius, length + ringRadius + tubeRadius, tubeRadius)
   sdf3(
     dist = proc(p: Point3): Float =
       let q = p.V3 - center.V3
@@ -362,12 +363,16 @@ proc sdCutHollowSphere*(center: Point3, radius, cutHeight, thickness: Float): Sd
     if h >= 0: max(outerRadius*outerRadius - h*h, 0).sqrt
     else: outerRadius
   sdf3(
+    # the shell of the dome and the torus-like rim of the cut (the rim is what
+    # makes the formula exact near the edge); the test picks the rim for the points
+    # above the cone through it, the points below see the sphere shell only
     dist = proc(p: Point3): Float =
       let q = v2(v2(p.x - center.x, p.z - center.z).length, p.y - center.y)
-      (if h*q.x < w*q.y: (q - v2(w, h)).length else: (q.length - r).abs) - t
+      (if h*q.x > w*q.y: (q - v2(w, h)).length else: (q.length - r).abs) - t
     ,
+    # the rim extends below the cut plane by the thickness
     bounds = Bounds3(
-      min: point3(center.x - outerW, center.y + h, center.z - outerW),
+      min: point3(center.x - outerW, center.y + h - t, center.z - outerW),
       max: point3(center.x + outerW, center.y + outerRadius, center.z + outerW),
     ),
   )
@@ -476,14 +481,17 @@ proc sdRhombus*(center: Point3, halfDiagonalX, halfDiagonalZ, halfHeight, edgeRa
   sdf3(
     dist = proc(p: Point3): Float =
       let pp = vabs(p.V3 - center.V3)
-      let f = (la*pp.x - lb*pp.z + lb*lb) / (la*la + lb*lb)
+      # the closest point of the edge, clamped to its ends (otherwise the distance
+      # to the infinite edge line is returned beyond the vertices)
+      let f = ((la*pp.x - lb*pp.z + lb*lb) / (la*la + lb*lb)).clamp(0, 1)
       let w = v2(pp.x, pp.z) - v2(la, lb) * v2(f, 1 - f)
       let q = v2(w.length * w.x.sign - ra, pp.y - h)
       min(max(q.x, q.y), 0) + vmax(q, 0).length
     ,
+    # the edges are inflated by `edgeRadius`, so the diagonals grow by it
     bounds = Bounds3(
-      min: point3(center.x - la, center.y - h, center.z - lb),
-      max: point3(center.x + la, center.y + h, center.z + lb),
+      min: point3(center.x - la - ra, center.y - h, center.z - lb - ra),
+      max: point3(center.x + la + ra, center.y + h, center.z + lb + ra),
     ),
   )
 
@@ -511,7 +519,7 @@ proc sdOctahedron*(center: Point3, size: Float): Sdf3 =
 
 
 proc sdOctahedronBound*(center: Point3, size: Float): Sdf3 =
-  ## bound (not exact) octahedron: faster, but overestimates the distance
+  ## bound (not exact) octahedron: faster, but returns a smaller distance than the real one
   let s = size
   sdf3(
     dist = proc(p: Point3): Float =
@@ -522,6 +530,7 @@ proc sdOctahedronBound*(center: Point3, size: Float): Sdf3 =
       min: point3(center.x - s, center.y - s, center.z - s),
       max: point3(center.x + s, center.y + s, center.z + s),
     ),
+    lowerBound = true,
   )
 
 
@@ -573,6 +582,7 @@ proc sdEllipsoid*(center: Point3, radii: V3): Sdf3 =
       k0 * (k0 - 1) / k1
     ,
     bounds = Bounds3(min: center - r, max: center + r),
+    lowerBound = true,
   )
 
 
@@ -591,6 +601,7 @@ proc sdTriPrism*(center: Point3, triangleSize, halfDepth: Float): Sdf3 =
       min: point3(center.x - 0.8660254*triangleSize, center.y - 0.5*triangleSize, center.z - halfDepth),
       max: point3(center.x + 0.8660254*triangleSize, center.y + triangleSize, center.z + halfDepth),
     ),
+    lowerBound = true,
   )
 
 

@@ -13,12 +13,99 @@ type
     ## signed distance function in 3D space
     ## todo: use interfaces instead
 
+  SdfAxis* = enum
+    axX
+    axY
+    axZ
+      ## coordinate axis; `saSym` mirrors the space across the plane perpendicular to the axis
+
+  SdfAstKind* = enum
+    saLeaf          ## primitive or custom function: an opaque `dist` closure
+    saTranslate
+    saRotate
+    saScale
+    saTransform     ## 3D only
+    saSym           ## mirroring across coordinate planes (`opSymX`, `opSymXZ`, ...); several mirrors are merged into one node
+    saElongate
+    saElongateExact ## 3D only
+    saRepetition
+    saLimitedRepetition
+    saTwist         ## 3D only
+    saBend          ## 3D only
+    saExtrusion     ## 3D shape made of a 2D one
+    saRevolution    ## 3D shape made of a 2D one
+    saRound
+    saOnion
+    saUnion         ## minimum of the children
+    saSubtraction   ## `a` without the children
+    saIntersection  ## maximum of the children
+    saXor
+    saSmoothUnion
+    saSmoothSubtraction
+    saSmoothIntersection
+    saDisplace      ## 3D only
+
+  SdfAst*[V, S] {.acyclic.} = ref object
+    ## node of the syntax tree an SDF function is built from
+    ## (`V` is `V2` or `V3`, `S` is the matching `Sdf2` or `Sdf3`).
+    ## Operators put a node on top of the trees of their operands, `optimize` simplifies the tree.
+    a*, b*: SdfAst[V, S]
+      ## operands: `a` for unary operators, `a` and `b` for binary ones
+    children*: seq[SdfAst[V, S]]
+      ## operands of `saUnion` and `saIntersection`, the removed shapes of `saSubtraction`
+    bmin*, bmax*: V
+      ## the bounding box, meaningful only if `bounded`
+    bounded*: bool
+      ## the shape has finite known bounds
+    prunable*: bool
+      ## outside of the bounding box the function never returns less than the distance to the box,
+      ## so it can be skipped where it is too far to affect the result (set by `optimize`)
+    case kind*: SdfAstKind
+    of saLeaf:
+      sdf*: S
+    of saTranslate:
+      offset*: V
+    of saRotate:
+      center*, axis*: V
+      angle*: Float
+    of saScale:
+      factor*: Float
+    of saTransform:
+      cs*: Placement
+    of saSym:
+      axes*: set[SdfAxis]
+    of saElongate, saElongateExact:
+      halfSize*: V
+    of saRepetition, saLimitedRepetition:
+      spacing*, limit*: V
+    of saExtrusion, saRevolution:
+      shape2*: SdfAst[V2, Sdf2]
+        ## the 2D shape
+      amount*: Float
+        ## half height of the extrusion or radial offset of the revolution
+    of saTwist, saBend, saRound, saOnion, saSmoothUnion, saSmoothSubtraction, saSmoothIntersection:
+      k*: Float
+    of saUnion, saSubtraction, saIntersection, saXor, saDisplace:
+      discard
+
+  SdfAst2* = SdfAst[V2, Sdf2]
+    ## syntax tree of a 2D shape
+
+  SdfAst3* = SdfAst[V3, Sdf3]
+    ## syntax tree of a 3D shape
+
   Sdf2* = object
     ## signed distance field in 2D
     ## negative distance - inside the shape, positive - outside
     dist*: Sdf2Func
     bounds2*: Bounds2
       ## conservative bounding box of the shape; empty if unknown
+    ast*: SdfAst2
+      ## syntax tree the shape is built from, used by `optimize`;
+      ## nil for primitives and custom functions
+    lowerBound*: bool
+      ## the function only bounds the distance from below (may return less than the real distance),
+      ## so its values far from the shape are not reliable; see `sdEllipsoid`
 
   Sdf3* = object
     ## signed distance field in 3D
@@ -26,6 +113,12 @@ type
     dist*: Sdf3Func
     bounds3*: Bounds3
       ## conservative bounding box of the shape; empty if unknown
+    ast*: SdfAst3
+      ## syntax tree the shape is built from, used by `optimize`;
+      ## nil for primitives and custom functions
+    lowerBound*: bool
+      ## the function only bounds the distance from below (may return less than the real distance),
+      ## so its values far from the shape are not reliable; see `sdEllipsoid`
 
 
 proc infiniteBounds3*(): Bounds3 =
@@ -40,13 +133,17 @@ proc bounds3*(a, b: Point3): Bounds3 =
   )
 
 
-proc sdf2*(dist: Sdf2Func, bounds: Bounds2 = Bounds2()): Sdf2 =
-  Sdf2(dist: dist, bounds2: bounds)
+proc sdf2*(
+  dist: Sdf2Func, bounds: Bounds2 = Bounds2(), ast: SdfAst2 = nil, lowerBound = false,
+): Sdf2 =
+  Sdf2(dist: dist, bounds2: bounds, ast: ast, lowerBound: lowerBound)
 
-proc sdf3*(dist: Sdf3Func, bounds: Bounds3 = infiniteBounds3()): Sdf3 =
+proc sdf3*(
+  dist: Sdf3Func, bounds: Bounds3 = infiniteBounds3(), ast: SdfAst3 = nil, lowerBound = false,
+): Sdf3 =
   ## constructs an Sdf3 from a distance function
   ## by default the shape is considered unbounded (finite bounds should be provided for `polygonize` to auto-detect them)
-  Sdf3(dist: dist, bounds3: bounds)
+  Sdf3(dist: dist, bounds3: bounds, ast: ast, lowerBound: lowerBound)
 
 converter toSdf2*(f: Sdf2Func): Sdf2 = sdf2(f)
 converter toSdf3*(f: Sdf3Func): Sdf3 = sdf3(f)
@@ -88,6 +185,19 @@ proc intersect*(a, b: Bounds2): Bounds2 =
   )
 
 
+proc mirrored*(box: Bounds2, axes: set[SdfAxis]): Bounds2 =
+  ## bounds of a box together with its copies mirrored across the coordinate planes;
+  ## the result of a mirror operator covers both the shape and its reflection,
+  ## so the bounds grow when the shape crosses the plane
+  if not box.isKnown or axX notin axes and axY notin axes: return box
+  result = box
+  if axX in axes:
+    result.min.x = min(box.min.x, -box.max.x)
+    result.max.x = max(box.max.x, -box.min.x)
+  if axY in axes:
+    result.min.y = min(box.min.y, -box.max.y)
+    result.max.y = max(box.max.y, -box.min.y)
+
 proc smoothMin*(a, b, k: Float): Float =
   ## smooth minimum, `k` is the size of the transition (based on Inigo Quilez's article)
   let k = k * 4
@@ -107,6 +217,22 @@ proc isKnown*(b: Bounds3): bool =
   ## returns true if the bounds are finite and known (not empty)
   not b.isEmpty and b.min.x.abs != Inf and b.min.y.abs != Inf and b.min.z.abs != Inf
 
+
+proc mirrored*(box: Bounds3, axes: set[SdfAxis]): Bounds3 =
+  ## bounds of a box together with its copies mirrored across the coordinate planes;
+  ## the result of a mirror operator covers both the shape and its reflection,
+  ## so the bounds grow when the shape crosses the plane
+  if not box.isKnown or axes == {}: return box
+  result = box
+  if axX in axes:
+    result.min.x = min(box.min.x, -box.max.x)
+    result.max.x = max(box.max.x, -box.min.x)
+  if axY in axes:
+    result.min.y = min(box.min.y, -box.max.y)
+    result.max.y = max(box.max.y, -box.min.y)
+  if axZ in axes:
+    result.min.z = min(box.min.z, -box.max.z)
+    result.max.z = max(box.max.z, -box.min.z)
 
 proc expanded*(box: Bounds3, amount: Float): Bounds3 =
   if box.isEmpty: return box

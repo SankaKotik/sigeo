@@ -1,10 +1,13 @@
 import std/[math]
 import ../macros/[genAliases]
-import ./[common]
+import ./[common, ast]
 
 
 ## SDF combination and space operators, based on Inigo Quilez's article
 ## "Distance functions" (https://iquilezles.org/articles/distfunctions/)
+##
+## Every operator also records itself in the syntax tree of the result,
+## so the whole shape can be simplified and compiled by `optimize`
 
 
 #region boolean operations
@@ -12,9 +15,11 @@ import ./[common]
 
 proc opUnion*(a, b: Sdf3): Sdf3 {.aliases: [union].} =
   ## union of two shapes (exact SDF in the exterior)
+  let bounds = a.bounds3 + b.bounds3
   sdf3(
     dist = proc(p: Point3): Float = min(a.dist(p), b.dist(p)),
-    bounds = a.bounds3 + b.bounds3,
+    bounds = bounds,
+    ast = a.unionAst(b, bounds),
   )
 
 
@@ -24,30 +29,37 @@ proc opSubtraction*(a, b: Sdf3): Sdf3 {.aliases: [subtract].} =
   sdf3(
     dist = proc(p: Point3): Float = max(a.dist(p), -b.dist(p)),
     bounds = a.bounds3,
+    ast = a.subtractionAst(b, a.bounds3),
   )
 
 
 proc opIntersection*(a, b: Sdf3): Sdf3 {.aliases: [intersect].} =
   ## intersection of two shapes (bound, not exact SDF)
+  let bounds = a.bounds3.intersect(b.bounds3)
   sdf3(
     dist = proc(p: Point3): Float = max(a.dist(p), b.dist(p)),
-    bounds = a.bounds3.intersect(b.bounds3),
+    bounds = bounds,
+    ast = a.intersectionAst(b, bounds),
   )
 
 
 proc opXor*(a, b: Sdf3): Sdf3 =
   ## exclusive or of two shapes (true SDF in the exterior)
+  let bounds = a.bounds3 + b.bounds3
   sdf3(
     dist = proc(p: Point3): Float = max(min(a.dist(p), b.dist(p)), -max(a.dist(p), b.dist(p))),
-    bounds = a.bounds3 + b.bounds3,
+    bounds = bounds,
+    ast = a.xorAst(b, bounds),
   )
 
 
 proc opSmoothUnion*(a, b: Sdf3, k: Float): Sdf3 {.aliases: [smoothUnion].} =
   ## union of two shapes with a smooth transition of `k` size (bound, not exact SDF)
+  let bounds = (a.bounds3 + b.bounds3).expanded(k)
   sdf3(
     dist = proc(p: Point3): Float = smoothMin(a.dist(p), b.dist(p), k),
-    bounds = (a.bounds3 + b.bounds3).expanded(k),
+    bounds = bounds,
+    ast = a.smoothUnionAst(b, k, bounds),
   )
 
 
@@ -57,14 +69,17 @@ proc opSmoothSubtraction*(a, b: Sdf3, k: Float): Sdf3 {.aliases: [smoothSubtract
   sdf3(
     dist = proc(p: Point3): Float = -smoothMin(-a.dist(p), b.dist(p), k),
     bounds = a.bounds3.expanded(k),
+    ast = a.smoothSubtractionAst(b, k, a.bounds3.expanded(k)),
   )
 
 
 proc opSmoothIntersection*(a, b: Sdf3, k: Float): Sdf3 {.aliases: [smoothIntersect].} =
   ## intersection of two shapes with a smooth transition of `k` size (bound, not exact SDF)
+  let bounds = a.bounds3.intersect(b.bounds3)
   sdf3(
     dist = proc(p: Point3): Float = -smoothMin(-a.dist(p), -b.dist(p), k),
-    bounds = a.bounds3.intersect(b.bounds3),
+    bounds = bounds,
+    ast = a.smoothIntersectionAst(b, k, bounds),
   )
 
 
@@ -79,41 +94,51 @@ proc opElongate*(sdf: Sdf3, halfSize: V3): Sdf3 {.aliases: [elongate].} =
   ## the resulting distances are exact outside, but there is a small core of zero
   ## distances inside the volume
   let h = halfSize
+  let bounds = sdf.bounds3.expanded(halfSize)
   sdf3(
     dist = proc(p: Point3): Float =
       let q = p.V3 - p.V3.vclamp(-h, h)
       sdf.dist(q.toPoint)
     ,
-    bounds = sdf.bounds3.expanded(halfSize),
+    bounds = bounds,
+    ast = sdf.elongateAst(halfSize, bounds),
   )
 
 
 proc opElongateExact*(sdf: Sdf3, halfSize: V3): Sdf3 {.aliases: [elongateExact].} =
   ## elongation with exact interior distances (slightly more expensive than `opElongate`)
   let h = halfSize
+  let bounds = sdf.bounds3.expanded(halfSize)
   sdf3(
     dist = proc(p: Point3): Float =
       let q = p.V3.vabs - h
       sdf.dist(vmax(q, 0).toPoint) + min(max(q.x, max(q.y, q.z)), 0)
     ,
-    bounds = sdf.bounds3.expanded(halfSize),
+    bounds = bounds,
+    ast = sdf.elongateExactAst(halfSize, bounds),
   )
 
 
 proc opRound*(sdf: Sdf3, radius: Float): Sdf3 {.aliases: [round].} =
-  ## rounds/inflates the shape by `radius`
+  ## rounds/inflates the shape by `radius`; a negative radius shrinks it (erodes),
+  ## and then the function is only a lower bound of the distance outside the shape
+  let bounds = sdf.bounds3.expanded(radius)
   sdf3(
     dist = proc(p: Point3): Float = sdf.dist(p) - radius,
-    bounds = sdf.bounds3.expanded(radius),
+    bounds = bounds,
+    ast = sdf.roundAst(radius, bounds),
+    lowerBound = radius < 0 or sdf.lowerBound,
   )
 
 
 proc opOnion*(sdf: Sdf3, thickness: Float): Sdf3 {.aliases: [onion].} =
   ## hollows the shape leaving a shell of `thickness` thickness
   ## (the shell grows outwards by `thickness` as well, so the bounds grow)
+  let bounds = sdf.bounds3.expanded(thickness)
   sdf3(
     dist = proc(p: Point3): Float = sdf.dist(p).abs - thickness,
-    bounds = sdf.bounds3.expanded(thickness),
+    bounds = bounds,
+    ast = sdf.onionAst(thickness, bounds),
   )
 
 
@@ -125,35 +150,43 @@ proc opOnion*(sdf: Sdf3, thickness: Float): Sdf3 {.aliases: [onion].} =
 
 proc opTranslate*(sdf: Sdf3, offset: V3): Sdf3 {.aliases: [translate].} =
   ## moves the shape by `offset`
+  let bounds = sdf.bounds3.shifted(offset)
   sdf3(
     dist = proc(p: Point3): Float = sdf.dist(p - offset),
-    bounds = sdf.bounds3.shifted(offset),
+    bounds = bounds,
+    ast = sdf.translateAst(offset, bounds),
   )
 
 
 proc opRotate*(sdf: Sdf3, around: Point3, axis: NormalVec3, angle: Float): Sdf3 {.aliases: [rotate].} =
   ## rotates the shape around the axis passing through `around`
+  let bounds = sdf.bounds3.rotated(around, axis, angle)
   sdf3(
     dist = proc(p: Point3): Float =
       sdf.dist(around + (p - around).rotate(axis, -angle))
     ,
-    bounds = sdf.bounds3.rotated(around, axis, angle),
+    bounds = bounds,
+    ast = sdf.rotateAst(around.V3, axis.V3, angle, bounds),
   )
 
 
 proc opTransform*(sdf: Sdf3, cs: Placement): Sdf3 {.aliases: [transform].} =
   ## places the shape into the `cs` coordinate system (rotation + translation, no scaling)
+  let bounds = sdf.bounds3.transformed(cs)
   sdf3(
     dist = proc(p: Point3): Float = sdf.dist(p.fromWorld(cs)),
-    bounds = sdf.bounds3.transformed(cs),
+    bounds = bounds,
+    ast = sdf.transformAst(cs, bounds),
   )
 
 
 proc opScale*(sdf: Sdf3, factor: Float): Sdf3 {.aliases: [scale].} =
   ## scales the shape by `factor` times around the origin (uniform scaling only)
+  let bounds = sdf.bounds3.scaled(factor)
   sdf3(
     dist = proc(p: Point3): Float = sdf.dist((p.V3 / factor).toPoint) * factor,
-    bounds = sdf.bounds3.scaled(factor),
+    bounds = bounds,
+    ast = sdf.scaleAst(factor, bounds),
   )
 
 
@@ -165,61 +198,45 @@ proc opScale*(sdf: Sdf3, factor: Float): Sdf3 {.aliases: [scale].} =
 
 proc opSymX*(sdf: Sdf3): Sdf3 {.aliases: [mirrorX].} =
   ## mirrors the shape across the YZ plane; exact only if the shape does not cross the plane
+  ## (a crossing shape is unioned with its reflection)
+  let bounds = sdf.bounds3.mirrored({axX})
   sdf3(
     dist = proc(p: Point3): Float = sdf.dist(point3(p.x.abs, p.y, p.z)),
-    bounds =
-      if not sdf.bounds3.isKnown: sdf.bounds3
-      elif sdf.bounds3.min.x < 0: sdf.bounds3
-      else: Bounds3(
-        min: point3(-sdf.bounds3.max.x, sdf.bounds3.min.y, sdf.bounds3.min.z),
-        max: point3(sdf.bounds3.max.x, sdf.bounds3.max.y, sdf.bounds3.max.z),
-      )
-    ,
+    bounds = bounds,
+    ast = sdf.symAst({axX}, bounds),
   )
 
 
 proc opSymY*(sdf: Sdf3): Sdf3 {.aliases: [mirrorY].} =
   ## mirrors the shape across the XZ plane; exact only if the shape does not cross the plane
+  ## (a crossing shape is unioned with its reflection)
+  let bounds = sdf.bounds3.mirrored({axY})
   sdf3(
     dist = proc(p: Point3): Float = sdf.dist(point3(p.x, p.y.abs, p.z)),
-    bounds =
-      if not sdf.bounds3.isKnown: sdf.bounds3
-      elif sdf.bounds3.min.y < 0: sdf.bounds3
-      else: Bounds3(
-        min: point3(sdf.bounds3.min.x, -sdf.bounds3.max.y, sdf.bounds3.min.z),
-        max: point3(sdf.bounds3.max.x, sdf.bounds3.max.y, sdf.bounds3.max.z),
-      )
-    ,
+    bounds = bounds,
+    ast = sdf.symAst({axY}, bounds),
   )
 
 
 proc opSymZ*(sdf: Sdf3): Sdf3 {.aliases: [mirrorZ].} =
   ## mirrors the shape across the XY plane; exact only if the shape does not cross the plane
+  ## (a crossing shape is unioned with its reflection)
+  let bounds = sdf.bounds3.mirrored({axZ})
   sdf3(
     dist = proc(p: Point3): Float = sdf.dist(point3(p.x, p.y, p.z.abs)),
-    bounds =
-      if not sdf.bounds3.isKnown: sdf.bounds3
-      elif sdf.bounds3.min.z < 0: sdf.bounds3
-      else: Bounds3(
-        min: point3(sdf.bounds3.min.x, sdf.bounds3.min.y, -sdf.bounds3.max.z),
-        max: point3(sdf.bounds3.max.x, sdf.bounds3.max.y, sdf.bounds3.max.z),
-      )
-    ,
+    bounds = bounds,
+    ast = sdf.symAst({axZ}, bounds),
   )
 
 
 proc opSymXZ*(sdf: Sdf3): Sdf3 {.aliases: [mirrorXZ].} =
   ## mirrors the shape across the Y axis; exact only if the shape does not cross the planes
+  ## (a crossing shape is unioned with its reflection)
+  let bounds = sdf.bounds3.mirrored({axX, axZ})
   sdf3(
     dist = proc(p: Point3): Float = sdf.dist(point3(p.x.abs, p.y, p.z.abs)),
-    bounds =
-      if not sdf.bounds3.isKnown: sdf.bounds3
-      elif sdf.bounds3.min.x < 0 or sdf.bounds3.min.z < 0: sdf.bounds3
-      else: Bounds3(
-        min: point3(-sdf.bounds3.max.x, sdf.bounds3.min.y, -sdf.bounds3.max.z),
-        max: point3(sdf.bounds3.max.x, sdf.bounds3.max.y, sdf.bounds3.max.z),
-      )
-    ,
+    bounds = bounds,
+    ast = sdf.symAst({axX, axZ}, bounds),
   )
 
 
@@ -232,6 +249,7 @@ proc opRepetition*(sdf: Sdf3, spacing: V3): Sdf3 {.aliases: [repeat].} =
       sdf.dist(point3(tile(p.x, s.x), tile(p.y, s.y), tile(p.z, s.z)))
     ,
     bounds = infiniteBounds3(),
+    ast = sdf.repetitionAst(spacing, infiniteBounds3()),
   )
 
 
@@ -239,6 +257,11 @@ proc opLimitedRepetition*(sdf: Sdf3, spacing: V3, limit: V3): Sdf3 {.aliases: [l
   ## repeats the shape with the specified spacing, at most `limit` tiles in each direction
   let s = spacing
   let l = limit
+  let bounds = sdf.bounds3.expanded(v3(
+    if s.x == 0: Float(0) else: l.x.abs * s.x,
+    if s.y == 0: Float(0) else: l.y.abs * s.y,
+    if s.z == 0: Float(0) else: l.z.abs * s.z,
+  ))
   sdf3(
     dist = proc(p: Point3): Float =
       sdf.dist(point3(
@@ -247,11 +270,8 @@ proc opLimitedRepetition*(sdf: Sdf3, spacing: V3, limit: V3): Sdf3 {.aliases: [l
         tileLimited(p.z, s.z, l.z),
       ))
     ,
-    bounds = sdf.bounds3.expanded(v3(
-      if s.x == 0: Float(0) else: l.x.abs * s.x,
-      if s.y == 0: Float(0) else: l.y.abs * s.y,
-      if s.z == 0: Float(0) else: l.z.abs * s.z,
-    )),
+    bounds = bounds,
+    ast = sdf.limitedRepetitionAst(spacing, limit, bounds),
   )
 
 
@@ -267,6 +287,7 @@ proc opDisplace*(sdf: Sdf3, displacement: Sdf3): Sdf3 {.aliases: [displace].} =
   sdf3(
     dist = proc(p: Point3): Float = sdf.dist(p) + displacement.dist(p),
     bounds = Bounds3(),
+    ast = sdf.displaceAst(displacement, Bounds3()),
   )
 
 
@@ -285,6 +306,7 @@ proc opTwist*(sdf: Sdf3, k: Float): Sdf3 {.aliases: [twist].} =
       sdf.dist(point3(c*p.x + s*p.z, p.y, -s*p.x + c*p.z))
     ,
     bounds = Bounds3(),
+    ast = sdf.twistAst(k, Bounds3()),
   )
 
 
@@ -298,6 +320,7 @@ proc opCheapBend*(sdf: Sdf3, k: Float): Sdf3 {.aliases: [bend].} =
       sdf.dist(point3(c*p.x + s*p.y, -s*p.x + c*p.y, p.z))
     ,
     bounds = Bounds3(),
+    ast = sdf.bendAst(k, Bounds3()),
   )
 
 
@@ -310,38 +333,40 @@ proc opCheapBend*(sdf: Sdf3, k: Float): Sdf3 {.aliases: [bend].} =
 proc opExtrusion*(sdf: Sdf2, halfHeight: Float): Sdf3 {.aliases: [extrude].} =
   ## extrudes a 2D shape along Z by `halfHeight` in each direction
   let h = halfHeight
+  let bounds =
+    if not sdf.bounds2.isKnown: Bounds3()
+    else: Bounds3(
+      min: point3(sdf.bounds2.min.x, sdf.bounds2.min.y, -h),
+      max: point3(sdf.bounds2.max.x, sdf.bounds2.max.y, +h),
+    )
   sdf3(
     dist = proc(p: Point3): Float =
       let d = sdf.dist(p.xy)
       let w = v2(d, p.z.abs - h)
       min(max(w.x, w.y), 0) + vmax(w, 0).length
     ,
-    bounds =
-      if not sdf.bounds2.isKnown: Bounds3()
-      else: Bounds3(
-        min: point3(sdf.bounds2.min.x, sdf.bounds2.min.y, -h),
-        max: point3(sdf.bounds2.max.x, sdf.bounds2.max.y, +h),
-      )
-    ,
+    bounds = bounds,
+    ast = sdf.extrusionAst(halfHeight, bounds),
   )
 
 
 proc opRevolution*(sdf: Sdf2, offset: Float): Sdf3 {.aliases: [revolve].} =
   ## revolves a 2D shape around the Y axis, shifting it radially by `offset`
   let o = offset
+  let bounds =
+    if not sdf.bounds2.isKnown: Bounds3()
+    else:
+      let r = max((sdf.bounds2.min.x + o).abs, (sdf.bounds2.max.x + o).abs)
+      Bounds3(
+        min: point3(-r, sdf.bounds2.min.y, -r),
+        max: point3(+r, sdf.bounds2.max.y, +r),
+      )
   sdf3(
     dist = proc(p: Point3): Float =
       sdf.dist(point2(v2(p.x, p.z).length - o, p.y))
     ,
-    bounds =
-      if not sdf.bounds2.isKnown: Bounds3()
-      else:
-        let r = max((sdf.bounds2.min.x + o).abs, (sdf.bounds2.max.x + o).abs)
-        Bounds3(
-          min: point3(-r, sdf.bounds2.min.y, -r),
-          max: point3(+r, sdf.bounds2.max.y, +r),
-        )
-    ,
+    bounds = bounds,
+    ast = sdf.revolutionAst(offset, bounds),
   )
 
 

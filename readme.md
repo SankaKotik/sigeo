@@ -74,6 +74,44 @@ let twisted = sdBox(p3(0, 1, 0), v3(0.85, 0.3, 0.3)).opTwist(2.2)
 let mesh = twisted.polygonize(bounds3(p3(-1.6, 0, -1.6), p3(1.6, 2, 1.6)), step = 0.025)
 ```
 
+### Optimizing an SDF
+
+Every operator records itself in a syntax tree (`SdfAst`), so a shape is a tree of
+operators with primitives as leaves. `optimize` (alias `.optimized`) simplifies the
+tree and compiles it back into a single distance function that returns the same
+values (up to the rounding of the bounds checks):
+
+- nested unions, intersections and subtractions are flattened, `a ∪ a` is `a`,
+  `a ∪ (a − b)` is `a`, `a ∩ (a ∪ b)` is `a`, `a xor a` and `a − a` are empty shapes;
+- operators that change nothing are removed (translation by zero, scaling by one,
+  rotation by zero angle), two mirrors across the same plane cancel out and mirrors
+  across different planes are merged;
+- smooth operations with a non-positive transition size become plain ones;
+- `opXor` evaluates each of its operands once instead of twice;
+- sines and cosines of rotations are computed once, not on every call, and a primitive
+  that is an operand of an operator is called directly, without the closure of the
+  operator in between;
+- in unions and subtractions a shape is not evaluated when the point is too far from
+  its bounds to affect the result, and many shapes are grouped into a hierarchy of
+  bounding boxes. A shape is tested only when skipping it saves more than the test
+  costs: two spheres are faster to evaluate than to test, a hundred of them are not.
+
+```nim
+let fast = shape.optimized
+let mesh: Grid3 = fast.polygonize(step = 0.05)
+
+var info: SdfOptInfo
+discard shape.optimize(info)   # nodes, sharedNodes, prunableNodes, clusters
+echo fast.ast                  # the tree, `*` marks the shapes that can be skipped
+```
+
+Shapes whose function can return less than the distance to their own bounds are
+never skipped: primitives marked `lowerBound` (`sdEllipsoid`, `sdTriPrism`, ...),
+shapes shrunk with a negative `opRound`, and intersections whose bounds are smaller
+than the bounds of every operand (a shape cut by a plane has the bounds of the shape
+and is skipped like the shape). Unbounded shapes (`opRepetition`, `opTwist`, ...)
+are never skipped either.
+
 ### Manifold Dual Contouring
 
 `polygonizeDC` is an alternative polygonizer built on a sparse octree

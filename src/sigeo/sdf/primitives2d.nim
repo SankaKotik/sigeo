@@ -786,6 +786,8 @@ proc sdEgg*(center: Point2, halfHeight, bottomRadius, topRadius, bulge: Float): 
   let db = r - rb
   let yy = (db*db - da*da - he*he) / (2*he)
   let xx = (da*da - yy*yy).sqrt
+  # the side arc is a part of a circle of radius `r` centered at `(-xx, -yy)`
+  let halfWidth = max(max(ra, rb), r - xx)
   sdf2(
     dist = proc(p: Point2): Float =
       var p = p.V2 - center.V2
@@ -796,8 +798,8 @@ proc sdEgg*(center: Point2, halfHeight, bottomRadius, topRadius, bulge: Float): 
       min(p.length - ra, v2(p.x, p.y - he).length - rb)
     ,
     bounds = bounds2(
-      point2(center.x - max(ra, rb), center.y - ra),
-      point2(center.x + max(ra, rb), center.y + he + rb),
+      point2(center.x - halfWidth, center.y - ra),
+      point2(center.x + halfWidth, center.y + he + rb),
     ),
   )
 
